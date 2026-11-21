@@ -475,6 +475,33 @@ body.sideHidden .sidebar{ display:none; }
 #chartFull .cfBody{ flex:1; min-height:0; position:relative; margin:0 12px 12px; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:20px; }
 #chartFull .cfHint{ text-align:center; font-size:12px; color:var(--ink-soft); padding:0 0 10px; }
 
+
+/* calendario de pagos no mensuales */
+.nmGrid{ align-items:start; display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:14px; margin-bottom:10px; }
+.nmMes{ background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px 16px; box-shadow:var(--shadow); display:flex; flex-direction:column; gap:8px; min-height:96px; }
+.nmMes.actual{ border:2px solid var(--pine); }
+.nmMes.vacio{ opacity:.55; box-shadow:none; }
+.nmHead{ display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.nmHead b{ font-size:16px; font-weight:800; }
+.nmTotal{ font-weight:800; font-size:16px; font-variant-numeric:tabular-nums; }
+.nmSub{ font-size:12.5px; color:var(--ink-soft); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.nmPill{ background:var(--pine-pale); color:var(--pine-dark); border-radius:100px; padding:2px 10px; font-weight:700; font-size:12px; }
+.nmPill.hoy{ background:var(--pine); color:#fff; }
+.nmItem{ display:flex; justify-content:space-between; gap:10px; padding:7px 0; border-top:1px solid var(--line); cursor:pointer; }
+.nmItem:hover{ background:var(--paper-alt); }
+.nmItem .n{ min-width:0; } .nmItem .n div:first-child{ font-weight:600; word-break:break-word; }
+.nmItem .i{ font-weight:700; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.nmMini{ display:none; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:14px; }
+.nmMini button{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px 6px; color:var(--ink); display:flex; flex-direction:column; align-items:center; gap:2px; font-family:inherit; }
+.nmMini button b{ font-size:13px; } .nmMini button span{ font-size:12px; color:var(--ink-soft); font-variant-numeric:tabular-nums; }
+.nmMini button.hay{ border-color:var(--pine); } .nmMini button.hoy{ background:var(--pine-pale); }
+.nmMini button.vacio{ opacity:.5; }
+@media(max-width:860px){ .nmMini{ display:grid; } }
+.nmBar{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+.nmSwitch{ display:inline-flex; gap:4px; background:var(--paper-alt); padding:4px; border-radius:14px; }
+.nmSwitch button{ border:none; background:none; border-radius:10px; padding:9px 16px; font-weight:700; color:var(--ink-soft); font-size:14px; }
+.nmSwitch button.on{ background:var(--card); color:var(--pine); box-shadow:var(--shadow); }
+
 /* barra inferior (solo móvil) */
 .bottomNav{ display:none; }
 .bottomNav button{ background:none; border:none; color:var(--ink-soft); display:flex; flex-direction:column; align-items:center; gap:3px; font-size:11px; font-weight:700; padding:8px 2px; flex:1; border-radius:14px; }
@@ -639,7 +666,7 @@ body.sideHidden .sidebar{ display:none; }
         </div>
       </div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="actualizarApp()" style="margin-bottom:6px;">🔄 Recargar aplicación</button>
-      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 1-nov 09:27 · aviso de versión nueva</div>
+      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 21-nov 13:19 · calendario de pagos no mensuales</div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="switchHogar()" style="margin-bottom:6px;">🏠 Otro hogar / código nuevo</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="doLogout()" style="margin-bottom:6px;">Cerrar sesión</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="disconnectDevice()">🔒 Desconectar este dispositivo</button>
@@ -3201,8 +3228,15 @@ async function renderPresupuesto(){
       <div style="margin-top:14px;"><button class="btn btn-primary" onclick="saveBudgetInputs()">Guardar previsión</button></div>
     </div>
     <div id="tabNm" class="hidden">
-      <div class="toolbar"><button class="btn btn-ghost" onclick="openNonMonthlyForm()">+ Nuevo pago no mensual</button></div>
-      <div class="card" style="padding:0;">
+      <div class="nmBar">
+        <div class="nmSwitch">
+          <button id="nmBtnCal" onclick="setNmVista('cal')">📅 Calendario</button>
+          <button id="nmBtnLista" onclick="setNmVista('lista')">☰ Lista</button>
+        </div>
+        <button class="btn btn-ghost" onclick="openNonMonthlyForm()">+ Nuevo pago no mensual</button>
+      </div>
+      <div id="nmCal">${nmCalendarioHtml()}</div>
+      <div id="nmLista" class="card" style="padding:0;">
         <table>
           <thead><tr><th>Nombre</th><th>Categoría</th><th style="text-align:right;">Importe</th><th>Meses</th><th></th></tr></thead>
           <tbody>
@@ -3225,6 +3259,7 @@ async function renderPresupuesto(){
       </div>
     </div>
   `;
+  { let v='cal'; try{ v=localStorage.getItem('lc_nm_vista')||'cal'; }catch(e){} setNmVista(v); }
   // Las categorías ocultas no se muestran como fila, pero su importe sigue
   // contando en el total — se guarda aquí para que el recálculo en vivo lo respete.
   const hiddenRows = data.rows.filter(r=>STATE.hiddenCategories.includes(r.tipo));
@@ -3267,6 +3302,48 @@ async function renderPresupuesto(){
     },
     options:{responsive:true, maintainAspectRatio:false, scales:{y:{beginAtZero:true}}, plugins:{legend:{position:'top'}}}
   });
+}
+
+/* Calendario de pagos no mensuales: un recuadro por mes con sus pagos, cuántos son y el total */
+function nmCalendarioHtml(){
+  const hoy = new Date().getMonth()+1;
+  const esc = x=>String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const porMes = Array.from({length:12},()=>[]);
+  (STATE.nonMonthly||[]).forEach(p=>{ (p.meses||[]).forEach(m=>{ if(m>=1&&m<=12) porMes[m-1].push(p); }); });
+  const totMes = porMes.map(l=>l.reduce((a,p)=>a+(Number(p.importe)||0),0));
+  const totAnual = totMes.reduce((a,b)=>a+b,0);
+  const nPagos = (STATE.nonMonthly||[]).reduce((a,p)=>a+(p.meses||[]).length,0);
+  if(!(STATE.nonMonthly||[]).length) return '<div class="card"><div class="empty small">No hay pagos no mensuales configurados.</div></div>';
+  const mesMax = totMes.indexOf(Math.max(...totMes));
+  return `
+    <div class="nmSub" style="margin-bottom:12px; font-size:14px;">
+      <span><b>${nPagos}</b> pagos al año</span><span>·</span>
+      <span>Total anual: <b>${fmtMoney(totAnual)}</b></span><span>·</span>
+      <span>Mes más cargado: <b>${MONTH_NAMES[mesMax]}</b> (${fmtMoney(totMes[mesMax])})</span>
+    </div>
+    <div class="nmMini">
+      ${porMes.map((lista,i)=>`<button class="${lista.length?'hay':'vacio'} ${i+1===hoy?'hoy':''}" onclick="document.getElementById('nmMes-${i}').scrollIntoView({behavior:'smooth',block:'start'})"><b>${MONTH_NAMES[i].slice(0,3)}</b><span>${lista.length} pago${lista.length===1?'':'s'}</span><span>${lista.length?Math.round(totMes[i]).toLocaleString('es-ES')+' €':'—'}</span></button>`).join('')}
+    </div>
+    <div class="nmGrid">
+      ${porMes.map((lista,i)=>{
+        const orden = lista.slice().sort((a,b)=>(Number(b.importe)||0)-(Number(a.importe)||0));
+        return `<div id="nmMes-${i}" class="nmMes ${i+1===hoy?'actual':''} ${lista.length===0?'vacio':''}">
+          <div class="nmHead"><b>${MONTH_NAMES[i]}</b><span class="nmTotal">${fmtMoney(totMes[i])}</span></div>
+          <div class="nmSub"><span class="nmPill ${i+1===hoy?'hoy':''}">${lista.length} pago${lista.length===1?'':'s'}</span>${i+1===hoy?'<span>este mes</span>':''}</div>
+          ${orden.map(p=>`<div class="nmItem" title="Editar" onclick="openEditNonMonthly('${p.id}')">
+            <div class="n"><div>${esc(p.nombre)}</div><div class="small">${esc(p.tipo)}</div></div>
+            <div class="i">${fmtMoney(Number(p.importe)||0)}</div></div>`).join('')}
+        </div>`;
+      }).join('')}
+    </div>`;
+}
+function setNmVista(v){
+  try{ localStorage.setItem('lc_nm_vista', v); }catch(e){}
+  const c = document.getElementById('nmCal'), l = document.getElementById('nmLista');
+  if(!c||!l) return;
+  c.classList.toggle('hidden', v!=='cal'); l.classList.toggle('hidden', v==='cal');
+  document.getElementById('nmBtnCal').classList.toggle('on', v==='cal');
+  document.getElementById('nmBtnLista').classList.toggle('on', v!=='cal');
 }
 function switchBudgetTab(tab){
   document.querySelectorAll('.tabBtn').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
