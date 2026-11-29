@@ -666,7 +666,7 @@ body.sideHidden .sidebar{ display:none; }
         </div>
       </div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="actualizarApp()" style="margin-bottom:6px;">🔄 Recargar aplicación</button>
-      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 21-nov 13:19 · calendario de pagos no mensuales</div>
+      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 29-nov 12:44 · informe PDF en una hoja con leyenda</div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="switchHogar()" style="margin-bottom:6px;">🏠 Otro hogar / código nuevo</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="doLogout()" style="margin-bottom:6px;">Cerrar sesión</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="disconnectDevice()">🔒 Desconectar este dispositivo</button>
@@ -4098,7 +4098,7 @@ async function exportInformePDF(){
     const mk = STATE.currentMonth;
     const cutoffEl = document.getElementById('rep_cutoff');
     const cutoff = cutoffEl ? cutoffEl.value : (mk+'-31');
-    const {rows, txUpTo, ingresosUpTo, gastosUpTo, tasaAhorro, desviacionMedia, topDesviaciones} = await computeInformeData(mk, cutoff);
+    const {rows, txUpTo, ingresosUpTo, gastosUpTo, tasaAhorro, desviacionMedia, topDesviaciones, byGroup} = await computeInformeData(mk, cutoff);
     const mesLabel = monthInputToLabel(mk);
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({unit:'pt', format:'a4'});
@@ -4142,44 +4142,87 @@ async function exportInformePDF(){
       rightAlignCols:[2,3,4]
     });
 
-    // Gráfico de barras previsto/real, en su propia página
+    // Gráficos: barras, ritmo y gasto por grupo, todos juntos en una sola página
     const barCanvas = document.getElementById('repBarCat');
-    if(barCanvas){
-      doc.addPage();
-      let cy = 45;
-      doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(10,93,99);
-      doc.text('Previsto vs. real por categoría (gráfico)', marginX, cy);
-      cy += 20;
-      const imgData = barCanvas.toDataURL('image/png', 1.0);
-      const imgW = doc.internal.pageSize.getWidth() - marginX*2;
-      const imgH = imgW * (barCanvas.height/barCanvas.width);
-      doc.addImage(imgData, 'PNG', marginX, cy, imgW, imgH);
-    }
-
-    // Ritmo de gasto y Gasto por grupo, juntos en una misma página
     const ritmoCanvas = document.getElementById('repRitmo');
-    const pieCanvas = document.getElementById('repPie');
-    if(ritmoCanvas || pieCanvas){
+    if(barCanvas || ritmoCanvas || (byGroup && Object.keys(byGroup).length)){
       doc.addPage();
-      let cy = 45;
+      let cy = 40;
       const pageW = doc.internal.pageSize.getWidth() - marginX*2;
-      if(ritmoCanvas){
-        doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(10,93,99);
-        doc.text('Ritmo de gasto', marginX, cy);
-        cy += 15;
-        const imgData = ritmoCanvas.toDataURL('image/png', 1.0);
-        const imgH = pageW * (ritmoCanvas.height/ritmoCanvas.width);
-        doc.addImage(imgData, 'PNG', marginX, cy, pageW, imgH);
-        cy += imgH + 35;
-      }
-      if(pieCanvas){
-        doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(10,93,99);
+      const putChart = (canvas, titulo, maxH)=>{
+        if(!canvas) return;
+        doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(10,93,99);
+        doc.text(titulo, marginX, cy);
+        cy += 8;
+        const ratio = canvas.height/canvas.width;
+        let w = pageW, h = w*ratio;
+        if(h > maxH){ h = maxH; w = h/ratio; }
+        doc.addImage(canvas.toDataURL('image/png', 1.0), 'PNG', marginX + (pageW-w)/2, cy, w, h);
+        cy += h + 18;
+      };
+      putChart(barCanvas, 'Previsto vs. real por categoría', 215);
+      putChart(ritmoCanvas, 'Ritmo de gasto', 190);
+
+      // Gasto por grupo: gráfico de círculo con porcentajes + leyenda con importe y %
+      const gl = Object.keys(byGroup||{}).filter(g=>byGroup[g]>0.005).sort((a,b)=>byGroup[b]-byGroup[a]);
+      if(gl.length){
+        const totalG = gl.reduce((a,g)=>a+byGroup[g],0) || 1;
+        const pctOf = g => byGroup[g]/totalG*100;
+        const pctTxt = g => pctOf(g).toLocaleString('es-ES',{minimumFractionDigits:1,maximumFractionDigits:1})+'%';
+        const pageH = doc.internal.pageSize.getHeight();
+        if(cy > pageH - 250){ doc.addPage(); cy = 40; }
+        doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(10,93,99);
         doc.text('Gasto por grupo', marginX, cy);
-        cy += 15;
-        const imgW2 = pageW*0.7;
-        const imgData2 = pieCanvas.toDataURL('image/png', 1.0);
-        const imgH2 = imgW2 * (pieCanvas.height/pieCanvas.width);
-        doc.addImage(imgData2, 'PNG', marginX, cy, imgW2, imgH2);
+        cy += 10;
+        // círculo dibujado aparte, con el % dentro de cada sector grande
+        const off = document.createElement('canvas'); off.width = 700; off.height = 700;
+        const etiquetas = { id:'pctPdf', afterDatasetsDraw(chart){
+          const c = chart.ctx; const meta = chart.getDatasetMeta(0);
+          meta.data.forEach((arc,i)=>{
+            const p = pctOf(gl[i]); if(p < 4) return;
+            const pos = arc.tooltipPosition();
+            c.save(); c.fillStyle='#fff'; c.strokeStyle='rgba(0,0,0,.45)'; c.lineWidth=4; c.font='bold 34px Helvetica, Arial, sans-serif'; c.textAlign='center'; c.textBaseline='middle';
+            const t = Math.round(p)+'%'; c.strokeText(t,pos.x,pos.y); c.fillText(t,pos.x,pos.y); c.restore();
+          });
+        }};
+        let pieImg = null, pieChart = null;
+        try{
+          pieChart = new Chart(off, {type:'doughnut',
+            data:{labels:gl, datasets:[{data:gl.map(g=>byGroup[g]), backgroundColor:gl.map(colorFor), borderColor:'#ffffff', borderWidth:4}]},
+            options:{responsive:false, animation:false, devicePixelRatio:1, cutout:'48%', plugins:{legend:{display:false}, tooltip:{enabled:false}}},
+            plugins:[etiquetas]});
+          pieImg = off.toDataURL('image/png', 1.0);
+        }catch(e){ console.error('pie pdf', e); }
+        finally{ if(pieChart){ try{pieChart.destroy();}catch(e){} } }
+        const pieSize = 225;
+        if(pieImg) doc.addImage(pieImg, 'PNG', marginX, cy, pieSize, pieSize);
+        // leyenda a la derecha: color, grupo, importe, % del total
+        const lx = marginX + pieSize + 14;
+        const rowH = Math.min(22, (pieSize-10)/(gl.length+2));
+        let ly = cy + 6;
+        doc.setFont('helvetica','bold'); doc.setFontSize(10); doc.setTextColor(60,80,80);
+        doc.text('Grupo', lx+16, ly+8);
+        doc.text('Importe', lx+190, ly+8, {align:'right'});
+        doc.text('% del total', lx+272, ly+8, {align:'right'});
+        ly += rowH;
+        doc.setDrawColor(190,200,200); doc.line(lx, ly, lx+276, ly);
+        doc.setFont('helvetica','normal'); doc.setFontSize(Math.min(11.5, rowH-4));
+        gl.forEach(g=>{
+          const hex = colorFor(g);
+          const rgb = [1,3,5].map(i=>parseInt(hex.substr(i,2),16));
+          doc.setFillColor(rgb[0],rgb[1],rgb[2]); doc.rect(lx, ly+(rowH-11)/2, 11, 11, 'F');
+          doc.setTextColor(20,40,42);
+          doc.text(String(g), lx+16, ly+rowH-4);
+          doc.text(fmtMoney(byGroup[g]), lx+190, ly+rowH-4, {align:'right'});
+          doc.text(pctTxt(g), lx+272, ly+rowH-4, {align:'right'});
+          ly += rowH;
+        });
+        doc.line(lx, ly+1, lx+276, ly+1);
+        doc.setFont('helvetica','bold'); doc.setTextColor(20,40,42);
+        doc.text('Total', lx+16, ly+rowH-3);
+        doc.text(fmtMoney(totalG), lx+190, ly+rowH-3, {align:'right'});
+        doc.text('100,0%', lx+272, ly+rowH-3, {align:'right'});
+        cy += pieSize + 10;
       }
     }
 
