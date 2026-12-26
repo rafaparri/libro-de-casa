@@ -666,7 +666,7 @@ body.sideHidden .sidebar{ display:none; }
         </div>
       </div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="actualizarApp()" style="margin-bottom:6px;">🔄 Recargar aplicación</button>
-      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 29-nov 12:44 · informe PDF en una hoja con leyenda</div>
+      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 26-dic 11:40 · vínculo principal → traspaso común</div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="switchHogar()" style="margin-bottom:6px;">🏠 Otro hogar / código nuevo</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="doLogout()" style="margin-bottom:6px;">Cerrar sesión</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="disconnectDevice()">🔒 Desconectar este dispositivo</button>
@@ -1776,6 +1776,56 @@ async function loadPendientes(mk){
 async function savePendientes(mk){
   return await sSet('pendientes:'+mk, STATE.pendientesCache[mk]||[]);
 }
+
+/* =====================================================================
+   VÍNCULO ENTRE LIBROS
+   El "INGRESO RAFA" que calcula el presupuesto del libro principal (el
+   ingreso objetivo de cada mes: 50 % de la previsión de gastos, redondeado
+   al alza a tramos de 50 €) se copia solo a la previsión de TRASPASO COMUN
+   del libro de gastos personales. En ese libro la casilla queda bloqueada.
+   ===================================================================== */
+const VINCULOS_PRESUPUESTO = [
+  {destino:(h)=>h==='gastos-personales' || /personal/.test(h||''), origen:'principal', categoria:'TRASPASO COMUN', etiqueta:'INGRESO RAFA del libro principal'}
+];
+function vinculoPresupuesto(){
+  if(!CURRENT_HOGAR) return null;
+  return VINCULOS_PRESUPUESTO.find(v=>v.destino(CURRENT_HOGAR) && v.origen!==CURRENT_HOGAR) || null;
+}
+function budgetVincAttr(tipo){
+  const v = vinculoPresupuesto();
+  return (v && v.categoria===tipo) ? 'readonly title="Este valor se copia solo desde el libro principal"' : '';
+}
+function budgetVincBadge(tipo){
+  const v = vinculoPresupuesto();
+  return (v && v.categoria===tipo) ? ` <span class="tag muted" title="Se copia automáticamente de: ${v.etiqueta}">🔗 ${v.etiqueta}</span>` : '';
+}
+/* Lee una clave de OTRO hogar (mismo almacenamiento, otro prefijo). */
+async function sGetDeHogar(hogar, key, def=null){
+  try{
+    const realKey = `h_${hogar}__${key}`;
+    const doc = await firestoreDb.collection(FIRESTORE_COLLECTION).doc(realKey).get();
+    if(!doc.exists) return def;
+    const data = doc.data();
+    return data && data.value!==undefined ? JSON.parse(data.value) : def;
+  }catch(e){ return def; }
+}
+/* Mismo cálculo que computePresupuestoData(), pero con los datos de otro hogar. */
+async function ingresoObjetivoDeHogar(hogar, mk){
+  const cats = (await sGetDeHogar(hogar,'categories',null)) || DEFAULT_CATEGORIES;
+  let budget = await sGetDeHogar(hogar,'budget:'+mk,null);
+  if(budget===null) budget = BUDGET_SEED[mk] ? Object.assign({}, BUDGET_SEED[mk]) : {};
+  const nm = (await sGetDeHogar(hogar,'pagos_no_mensuales',null)) || [];
+  const m = Number(mk.split('-')[1]);
+  const nmByTipo = {};
+  nm.filter(p=>p.meses && p.meses.includes(m)).forEach(p=>{ nmByTipo[p.tipo] = (nmByTipo[p.tipo]||0) + Number(p.importe); });
+  let total = 0;
+  cats.filter(c=>!isIncomeGroup(c[1])).forEach(c=>{
+    const base = Number(budget[c[0]])||0, extra = nmByTipo[c[0]]||0;
+    total += base>0 ? base : extra;
+  });
+  return Math.ceil((total/2)/50)*50;
+}
+
 async function loadMonthBudget(mk){
   if(STATE.budgetCache[mk]) return STATE.budgetCache[mk];
   let b = await sGet('budget:'+mk, null);
@@ -1785,6 +1835,13 @@ async function loadMonthBudget(mk){
     // cuando el usuario guarda de verdad desde Presupuesto. Así consultar meses
     // sin datos (p.ej. al pintar la evolución de 6 meses) no genera escrituras.
     b = BUDGET_SEED[mk] ? Object.assign({}, BUDGET_SEED[mk]) : {};
+  }
+  const vinc = vinculoPresupuesto();
+  if(vinc){
+    try{
+      const v = await ingresoObjetivoDeHogar(vinc.origen, mk);
+      if(v>0){ b = Object.assign({}, b); b[vinc.categoria] = v; }
+    }catch(e){ console.error('vínculo de presupuesto', e); }
   }
   STATE.budgetCache[mk] = b;
   return b;
@@ -3153,9 +3210,9 @@ async function renderPresupuesto(){
             <thead><tr><th>Categoría</th><th>Grupo</th><th style="text-align:right;">Previsión base</th><th style="text-align:right;">Pagos no mensuales</th><th style="text-align:right;">Previsión total</th><th style="text-align:right;">Real</th><th style="text-align:right;">Diferencia</th>${bor&&!bor.revisado?'<th>Cómo se ha calculado</th>':''}</tr></thead>
             <tbody>
             ${data.rows.filter(r=>!STATE.hiddenCategories.includes(r.tipo)).map(r=>`<tr data-tipo="${r.tipo.replace(/"/g,'&quot;')}" data-extra="${r.extra}" data-real="${r.real}">
-              <td>${r.tipo}</td>
+              <td>${r.tipo}${budgetVincBadge(r.tipo)}</td>
               <td class="small">${r.grupo}</td>
-              <td class="amt"><input type="text" class="mono budgetInput" data-tipo="${r.tipo}" value="${r.base}" oninput="recalcPresupuestoLive()" style="width:90px;text-align:right;border:1px solid var(--line);border-radius:6px;padding:4px 6px;"></td>
+              <td class="amt"><input type="text" class="mono budgetInput" data-tipo="${r.tipo}" value="${r.base}" ${budgetVincAttr(r.tipo)} oninput="recalcPresupuestoLive()" style="width:90px;text-align:right;border:1px solid var(--line);border-radius:6px;padding:4px 6px;"></td>
               <td class="amt small" id="extracell_${cssId(r.tipo)}">
                 <button class="btn btn-ghost btn-sm" style="padding:3px 8px; font-size:11.5px;" onclick="openEditPagosNoMensualesFor('${r.tipo.replace(/'/g,"\\'")}')" title="Editar pagos no mensuales de esta categoría en este mes">
                   ${r.extra?fmtMoney(r.extra):'— ✎'}${r.base>0 && r.extra>0 ? ' (no sumado)' : ''}
