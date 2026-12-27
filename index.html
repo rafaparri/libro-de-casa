@@ -666,7 +666,7 @@ body.sideHidden .sidebar{ display:none; }
         </div>
       </div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="actualizarApp()" style="margin-bottom:6px;">🔄 Recargar aplicación</button>
-      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 26-dic 11:40 · vínculo principal → traspaso común</div>
+      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 27-dic 17:27 · exportar movimientos marcados a Excel</div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="switchHogar()" style="margin-bottom:6px;">🏠 Otro hogar / código nuevo</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="doLogout()" style="margin-bottom:6px;">Cerrar sesión</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="disconnectDevice()">🔒 Desconectar este dispositivo</button>
@@ -2183,6 +2183,7 @@ async function renderMovimientos(){
         <span class="small" style="margin-left:8px;">Categoría:</span>
         <select id="bulkTipo"><option value="">— Elige categoría —</option>${tipoList().map(t=>`<option value="${t}">${t}</option>`).join('')}</select>
         <button class="btn btn-primary" onclick="bulkSetTipo()">Aplicar categoría</button>
+        <button class="btn btn-primary" onclick="bulkExportExcel()" title="Descargar en Excel los movimientos marcados">⭳ Exportar a Excel</button>
         <button class="btn btn-ghost" onclick="bulkVoid()">Eliminar</button>
         <button class="btn btn-ghost" onclick="MOV_SEL=new Set(); renderMovTable();">Quitar selección</button>
       </div>
@@ -2354,6 +2355,57 @@ async function bulkSetTipo(){
     renderMovTable();
   });
 }
+
+/* Exporta a Excel los movimientos marcados con la casilla en la tabla de Movimientos. */
+async function bulkExportExcel(){
+  const sel = selectedTxs();
+  if(!sel.length){ await uiAlert('Marca primero con la casilla los movimientos que quieras exportar.'); return; }
+  if(!window.XLSX || !XLSX.utils){ await uiAlert('No se ha podido cargar la librería de Excel (problema de conexión). Comprueba tu internet y vuelve a intentarlo.'); return; }
+  await withBusy('Generando Excel…', 'Excel descargado', async ()=>{
+   try{
+    const txs = sel.map(s=>s.tx).sort((a,b)=>a.date.localeCompare(b.date));
+    const ws = {};
+    const NC = 7;
+    xlsxSetCell(ws, 0, 0, 'Libro de Casa — Movimientos seleccionados', XLSX_STYLE.title);
+    xlsxSetCell(ws, 1, 0, `${txs.length} movimiento(s)`, XLSX_STYLE.subtitle);
+    xlsxSetCell(ws, 2, 0, `Generado el ${new Date().toLocaleDateString('es-ES')} por ${(STATE.user&&STATE.user.displayName)||''}`, XLSX_STYLE.meta);
+    const H = 4;
+    xlsxSetRow(ws, H, ['Fecha','Concepto','Importe','Categoría','Grupo','Entidad','Mes contable'], Array(NC).fill(XLSX_STYLE.header));
+    let r = H+1;
+    txs.forEach((t,i)=>{
+      const z = i%2===1;
+      const ts = z?XLSX_STYLE.cellZebra:XLSX_STYLE.cell;
+      xlsxSetCell(ws, r, 0, fmtDate(t.date), ts);
+      xlsxSetCell(ws, r, 1, t.concepto||'', ts);
+      xlsxSetCell(ws, r, 2, Number(t.importe)||0, z?XLSX_STYLE.moneyZebra:XLSX_STYLE.money);
+      xlsxSetCell(ws, r, 3, t.tipo||'sin categorizar', ts);
+      xlsxSetCell(ws, r, 4, t.tipo?groupOf(t.tipo):'', ts);
+      xlsxSetCell(ws, r, 5, t.entidad||'', ts);
+      xlsxSetCell(ws, r, 6, t.accMonth||monthKey(t.date), ts);
+      r++;
+    });
+    const suma = txs.reduce((a,t)=>a+(Number(t.importe)||0),0);
+    xlsxSetCell(ws, r, 0, 'TOTAL', XLSX_STYLE.total);
+    xlsxSetCell(ws, r, 1, '', XLSX_STYLE.total);
+    ws[XLSX.utils.encode_cell({r,c:2})] = {t:'n', v:suma, f:`SUM(C${H+2}:C${r})`, s:XLSX_STYLE.totalMoney};
+    for(let c=3;c<NC;c++) xlsxSetCell(ws, r, c, '', XLSX_STYLE.total);
+    ws['!ref'] = XLSX.utils.encode_range({s:{r:0,c:0}, e:{r,c:NC-1}});
+    ws['!cols'] = [{wch:12},{wch:52},{wch:14},{wch:24},{wch:18},{wch:16},{wch:14}];
+    ws['!merges'] = [{s:{r:0,c:0}, e:{r:0,c:NC-1}}];
+    ws['!freeze'] = {xSplit:0, ySplit:H+1};
+    ws['!autofilter'] = {ref: XLSX.utils.encode_range({s:{r:H,c:0}, e:{r:r-1,c:NC-1}})};
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
+    const arr = XLSX.write(wb, {bookType:'xlsx', type:'array', cellStyles:true});
+    const hoy = new Date().toISOString().slice(0,10);
+    triggerDownload(new Blob([arr], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), `movimientos-seleccionados-${hoy}.xlsx`);
+   }catch(e){
+    console.error('Error generando Excel de movimientos', e);
+    return {ok:false, message:'No se ha podido generar el Excel: '+(e.message||'error desconocido')};
+   }
+  });
+}
+
 async function bulkVoid(){
   const sel = selectedTxs();
   if(!sel.length) return;
