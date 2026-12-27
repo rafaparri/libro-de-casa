@@ -666,7 +666,7 @@ body.sideHidden .sidebar{ display:none; }
         </div>
       </div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="actualizarApp()" style="margin-bottom:6px;">🔄 Recargar aplicación</button>
-      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 27-dic 17:27 · exportar movimientos marcados a Excel</div>
+      <div class="small" id="appVersion" style="text-align:center; opacity:.7; margin-bottom:6px;">Versión 27-dic 17:50 · los movimientos editados ya no se duplican al importar</div>
       <button class="btn btn-ghost btn-sm btn-block" onclick="switchHogar()" style="margin-bottom:6px;">🏠 Otro hogar / código nuevo</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="doLogout()" style="margin-bottom:6px;">Cerrar sesión</button>
       <button class="btn btn-ghost btn-sm btn-block" onclick="disconnectDevice()">🔒 Desconectar este dispositivo</button>
@@ -2481,6 +2481,31 @@ function findColumnBySynonyms(normRow, synonyms, excludeSubstrings=[]){
   }
   return -1;
 }
+/* --- Reconocer lo que ya estaba importado, aunque el usuario lo haya editado después ---
+   Al editar un movimiento del banco se guarda en t.orig cómo venía en el extracto (fecha, concepto, importe);
+   aquí se compara contra ese original y no contra el texto corregido. Un movimiento dividido también cuenta
+   como ya importado. Los eliminados no cuentan: se pueden recuperar reimportando.
+   Para los editados antes de existir t.orig: misma fecha e importe, y se informa en el resumen. */
+function claveExtracto(r){ return `${r.date}|${r.concepto}|${Number(r.importe).toFixed(2)}`; }
+function separarYaImportados(rows, existing){
+  const vivos = new Set(existing.filter(t=>!t.voided).map(t=>t.id));
+  const pool = existing.filter(t=> !t.voided || (t.splitInto||[]).some(id=>vivos.has(id)));
+  const porClave = {};
+  pool.forEach(t=>{ const k=claveExtracto(t.orig||t); (porClave[k]=porClave[k]||[]).push(t); });
+  const usados = new Set(), pendientes = [], nuevos = [], editados = [];
+  let repetidos = 0;
+  rows.forEach(r=>{
+    const t = (porClave[claveExtracto(r)]||[]).find(x=>!usados.has(x.id));
+    if(t){ usados.add(t.id); repetidos++; } else pendientes.push(r);
+  });
+  pendientes.forEach(r=>{
+    const t = pool.find(x=> x.origin==='import' && !x.orig && !usados.has(x.id) && x.date===r.date
+      && Math.abs(x.importe-r.importe)<0.005 && (new Date(x.updatedAt)-new Date(x.createdAt))>2000);
+    if(t){ usados.add(t.id); editados.push({row:r, tx:t}); } else nuevos.push(r);
+  });
+  return {nuevos, repetidos, editados};
+}
+
 /* --- Posibles duplicados entre apuntes manuales (por adelantado) y movimientos del banco ---
    Criterio: mismo signo, importe parecido (±10 % o ±2 €), fecha dentro de ±45 días y conceptos con
    palabras en común (se ignoran palabras genéricas de banco); o, sin palabras comunes, importe idéntico (≥20 €) a ≤15 días. Solo se AVISA: nunca se borra nada solo. */
@@ -2716,7 +2741,17 @@ async function performImport(rows, headerRow, colFecha, colConcepto, colImporte,
     let totalNew=0, totalDup=0, totalAuto=0, totalUncat=0, totalAdelantada=0;
     const newTxs = [];
     const byMonth = {};
+    // se compara con el mes del movimiento y los contiguos: puede haberse cambiado de mes contable
+    const mesesComparar = new Set();
     imported.forEach(r=>{
+      const [y,m] = monthKey(r.date).split('-').map(Number);
+      [-1,0,1].forEach(d=>{ const dt=new Date(y, m-1+d, 1); mesesComparar.add(dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')); });
+    });
+    const yaGuardados = [];
+    for(const k of mesesComparar) yaGuardados.push(...await loadMonthTx(k));
+    const {nuevos, repetidos, editados} = separarYaImportados(imported, yaGuardados);
+    totalDup = repetidos + editados.length;
+    nuevos.forEach(r=>{
       const tipo = categorize(r.concepto, STATE.learnedDict);
       const accMonth = suggestAccMonth(r.date, tipo);
       if(accMonth !== monthKey(r.date)) totalAdelantada++;
@@ -2725,15 +2760,7 @@ async function performImport(rows, headerRow, colFecha, colConcepto, colImporte,
 
     for(const mk in byMonth){
       const existing = await loadMonthTx(mk);
-      // duplicados por recuento: dos movimientos idénticos el mismo día (p. ej. dos Bizum iguales) son válidos;
-      // solo se omiten los que ya estaban guardados en igual cantidad
-      const existingCount = {};
-      existing.filter(t=>!t.voided).forEach(t=>{ const k=`${t.date}|${t.concepto}|${t.importe.toFixed(2)}`; existingCount[k]=(existingCount[k]||0)+1; });
-      const seenCount = {};
       for(const r of byMonth[mk]){
-        const key = `${r.date}|${r.concepto}|${r.importe.toFixed(2)}`;
-        seenCount[key]=(seenCount[key]||0)+1;
-        if(seenCount[key] <= (existingCount[key]||0)){ totalDup++; continue; }
         if(r.tipo) totalAuto++; else totalUncat++;
         const newTx = {
           id: uid(), date:r.date, accMonth:r.accMonth, concepto:r.concepto, importe:r.importe,
@@ -2757,7 +2784,8 @@ async function performImport(rows, headerRow, colFecha, colConcepto, colImporte,
     await addAudit('Importación de extracto', `${totalNew} movimiento(s) nuevos (${totalAuto} auto-categorizados, ${totalUncat} sin categorizar, ${totalAdelantada} reasignados al mes contable siguiente por ser ingreso de fin de mes), ${totalDup} duplicado(s) omitidos, ${dupPairs.length} posible(s) coincidencia(s) con apuntes manuales. Archivo: ${file.name} · Entidad: ${entidad||'sin indicar'}`);
     if(evt) evt.target.value='';
     await go('movimientos');
-    return {ok:true, summary:`Importación completada:\n• ${totalNew} movimientos nuevos\n• ${totalAuto} categorizados automáticamente\n• ${totalUncat} sin categorizar (revísalos)\n• ${totalAdelantada} ingreso(s) de fin de mes movidos al mes contable siguiente\n• ${totalDup} duplicados omitidos`, dupPairs};
+    return {ok:true, summary:`Importación completada:\n• ${totalNew} movimientos nuevos\n• ${totalAuto} categorizados automáticamente\n• ${totalUncat} sin categorizar (revísalos)\n• ${totalAdelantada} ingreso(s) de fin de mes movidos al mes contable siguiente\n• ${totalDup} duplicados omitidos`
+      + (editados.length? `\n\nDe esos, ${editados.length} los he reconocido por fecha e importe porque los habías editado antes. Comprueba que son el mismo:\n` + editados.map(e=>`• ${fmtDate(e.row.date)} · ${fmtMoney(e.row.importe)}: banco «${e.row.concepto}» = guardado «${e.tx.concepto}»`).join('\n') : ''), dupPairs};
   });
   if(result && result.ok!==false && result.summary){
     await uiAlert(result.summary);
@@ -2870,6 +2898,8 @@ async function saveEditTx(id){
   const before = `${t.concepto} · ${fmtMoney(t.importe)} · ${t.tipo||'sin categorizar'} · mes contable ${t.accMonth||monthKey(t.date)}`;
 
   await withBusy('Guardando cambios…', 'Movimiento actualizado', async ()=>{
+    // recuerda cómo venía del banco, para no duplicarlo al volver a importar el extracto
+    if(t.origin==='import' && !t.orig && (newDate!==t.date || newConcepto!==t.concepto || Math.abs(newImporte-t.importe)>=0.005)) t.orig = {date:t.date, concepto:t.concepto, importe:t.importe};
     t.entidad=document.getElementById('et_entidad').value||null; t.date=newDate; t.concepto=newConcepto; t.importe=newImporte; t.tipo=newTipo; t.agrupacion2=newTipo?groupOf(newTipo):null;
     t.updatedBy=STATE.user.username; t.updatedAt=new Date().toISOString();
 
